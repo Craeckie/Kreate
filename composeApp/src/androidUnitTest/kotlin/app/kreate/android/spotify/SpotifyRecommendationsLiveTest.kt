@@ -96,4 +96,31 @@ class SpotifyRecommendationsLiveTest {
         println( "matched $hits/${suggestions.size}" )
         assertTrue( "most suggestions match on YouTube Music", hits * 2 >= suggestions.size )
     }
+
+    /** Radio auto-fill relies on this: several seeds work, and a skip list brings only new songs. */
+    @Test
+    fun multiSeedAndSkipListGiveNewSongs() = runBlocking {
+        val bearer = System.getenv( "SPOTIFY_BEARER" )
+        assumeTrue( "SPOTIFY_BEARER not set", !bearer.isNullOrBlank() )
+
+        val seeds = listOf( "Dancing Queen" to "ABBA", "Africa" to "Toto", "Take On Me" to "a-ha" ).mapNotNull { (title, artist) ->
+            val results = SpotifyApi.parseSearch(
+                post( SpotifyApi.SEARCH_URL, SpotifyApi.searchBody( "$title $artist", SpotifyApi.DEFAULT_SEARCH_HASH ), bearer!! )
+            )
+            SpotifyApi.pickSeed( title, artist, results )?.id
+        }
+        assertTrue( "all seeds found", seeds.size == 3 )
+
+        val first = SpotifyApi.parseExtend(
+            post( SpotifyApi.EXTEND_URL, SpotifyApi.extendBody( seeds, seeds, 25 ), bearer!! )
+        ).map { it.id }
+        val skip = seeds + first
+        val refill = SpotifyApi.parseExtend(
+            post( SpotifyApi.EXTEND_URL, SpotifyApi.extendBody( seeds, skip, 25 ), bearer )
+        ).map { it.id }
+        println( "first ${first.size}, refill ${refill.size}, overlap ${refill.intersect( skip.toSet() ).size}" )
+        assertTrue( "first batch", first.size >= 20 )
+        assertTrue( "refill batch", refill.size >= 20 )
+        assertTrue( "refill skips earlier songs and seeds", refill.intersect( skip.toSet() ).isEmpty() )
+    }
 }

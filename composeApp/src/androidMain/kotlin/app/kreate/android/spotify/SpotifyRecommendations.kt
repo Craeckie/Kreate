@@ -15,6 +15,7 @@ import it.fast4x.innertube.requests.searchPage
 import it.fast4x.innertube.utils.from
 import it.fast4x.rimusic.utils.asMediaItem
 import it.fast4x.rimusic.utils.enqueue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,30 +96,83 @@ object SpotifyRecommendations {
         }
     }
 
+    /** A song to seed recommendations with, as Kreate knows it. */
+    data class Seed( val mediaId: String, val title: String, val artist: String? )
+
+    /**
+     * One round of recommendations: the YouTube Music songs that matched, the Spotify IDs
+     * Spotify returned (matched or not, for a later `trackSkipIDs`), and how many found no match.
+     */
+    class Batch( val songs: List<Innertube.SongItem>, val spotifyIds: List<String>, val missed: Int )
+
+    /** mediaId → Spotify track ID of songs already looked up as seeds. */
+    private val seedIds = object : LinkedHashMap<String, String>( 16, 0.75f, true ) {
+        override fun removeEldestEntry( eldest: MutableMap.MutableEntry<String, String>? ) = size > 200
+    }
+
     /** Returns the matched YouTube Music items and how many suggestions found no match. */
     suspend fun recommend( context: Context, title: String, artist: String?, seedMediaId: String ): Pair<List<MediaItem>, Int> {
         synchronized( cache ) { cache[seedMediaId] }?.let { return it to 0 }
 
-        val term = listOfNotNull( SpotifyApi.cleanTitle( title ), artist?.takeIf { it.isNotBlank() } ).joinToString( " " )
-        val seed = SpotifyApi.pickSeed( title, artist, search( context, term ) )
+        val batch = recommend( context, listOf( Seed( seedMediaId, title, artist ) ), emptyList(), NUM_RESULTS )
+        val items = batch.songs.map { it.asMediaItem }
+        if( items.isNotEmpty() ) synchronized( cache ) { cache[seedMediaId] = items }
+        return items to batch.missed
+    }
+
+    /**
+     * Recommendations for several [seeds] at once. Seeds Spotify doesn't know are left out;
+     * if none is known it throws. [skipSpotifyIds] are never suggested, so a repeated call
+     * with the earlier results in it brings new songs. Must not run on the main thread.
+     */
+    suspend fun recommend( context: Context, seeds: List<Seed>, skipSpotifyIds: Collection<String>, numResults: Int ): Batch {
+        val term = seeds.firstOrNull()?.let( ::searchTerm )
             ?: throw SpotifyException( context.getString( R.string.spotify_recommendations_seed_not_found ) )
-        logger.i { "Seed \"$title\" → spotify:track:${seed.id}" }
+        val resolved = coroutineScope {
+            seeds.map { seed ->
+                async {
+                    try {
+                        Result.success( resolveSeed( context, seed ) )
+                    } catch( e: CancellationException ) {
+                        throw e
+                    } catch( e: Exception ) {
+                        logger.i { "Seed \"${seed.title}\" not usable: ${e.message}" }
+                        Result.failure( e )
+                    }
+                }
+            }.awaitAll()
+        }
+        val ids = resolved.mapNotNull { it.getOrNull() }.distinct()
+        // No usable seed: report why (no token, HTTP error, not found) as the single-seed menu did.
+        if( ids.isEmpty() ) throw resolved.firstNotNullOf { it.exceptionOrNull() }
 
         val suggestions = withSession( context, term ) { s ->
-            SpotifyApi.parseExtend( post( SpotifyApi.EXTEND_URL, SpotifyApi.extendBody( listOf( seed.id ), listOf( seed.id ), NUM_RESULTS ), s.bearer ) )
+            SpotifyApi.parseExtend( post( SpotifyApi.EXTEND_URL, SpotifyApi.extendBody( ids, ids + skipSpotifyIds, numResults ), s.bearer ) )
         }
-        logger.i { "Spotify suggested ${suggestions.size} tracks" }
+        logger.i { "Spotify suggested ${suggestions.size} tracks for ${ids.size} seed(s), ${skipSpotifyIds.size} skipped" }
 
         val matched = suggestions.chunked( MATCH_PARALLELISM ).flatMap { batch ->
             coroutineScope { batch.map { async { matchOnYouTube( it ) } }.awaitAll() }
         }
-        val items = matched.filterNotNull()
-            .map { it.asMediaItem }
-            .filter { it.mediaId != seedMediaId }
-            .distinctBy { it.mediaId }
-        val missed = suggestions.size - matched.count { it != null }
-        if( items.isNotEmpty() ) synchronized( cache ) { cache[seedMediaId] = items }
-        return items to missed
+        val seedMediaIds = seeds.map { it.mediaId }.toSet()
+        val songs = matched.filterNotNull()
+            .filter { it.key !in seedMediaIds }
+            .distinctBy { it.key }
+        return Batch( songs, suggestions.map { it.id }, suggestions.size - matched.count { it != null } )
+    }
+
+    private fun searchTerm( seed: Seed ): String =
+        listOfNotNull( SpotifyApi.cleanTitle( seed.title ), seed.artist?.takeIf { it.isNotBlank() } ).joinToString( " " )
+
+    /** Spotify track ID for [seed], looked up once per song. Throws if Spotify has no match. */
+    private suspend fun resolveSeed( context: Context, seed: Seed ): String {
+        synchronized( seedIds ) { seedIds[seed.mediaId] }?.let { return it }
+        val term = searchTerm( seed )
+        val track = SpotifyApi.pickSeed( seed.title, seed.artist, search( context, term ) )
+            ?: throw SpotifyException( context.getString( R.string.spotify_recommendations_seed_not_found ) )
+        logger.i { "Seed \"${seed.title}\" → spotify:track:${track.id}" }
+        synchronized( seedIds ) { seedIds[seed.mediaId] = track.id }
+        return track.id
     }
 
     private suspend fun search( context: Context, term: String ): List<SpotifyTrack> =

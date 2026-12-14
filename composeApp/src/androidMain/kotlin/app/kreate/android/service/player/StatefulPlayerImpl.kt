@@ -372,6 +372,8 @@ class StatefulPlayerImpl(
 
         // Prevent UI from freezing up while data is being fetched
         radioJob = coroutineScope.launch {
+            if( app.kreate.android.spotify.RecommendationProvider.startRadio( this@StatefulPlayerImpl, mediaItem, append ) )
+                return@launch
             Innertube.radio(
                 mediaItem.mediaId,
                 CURRENT_LOCALE,

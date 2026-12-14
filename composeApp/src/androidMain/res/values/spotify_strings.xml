@@ -10,4 +10,9 @@
         <item quantity="one">%1$d Spotify recommendation added to the queue (%2$d not found)</item>
         <item quantity="other">%1$d Spotify recommendations added to the queue (%2$d not found)</item>
     </plurals>
+    <string name="recommendation_source">Recommendation source</string>
+    <string name="recommendation_source_description">Used for radio and for the smart recommendations in playlists</string>
+    <string name="recommendation_source_youtube_music">YouTube Music</string>
+    <string name="recommendation_source_spotify">Spotify</string>
+    <string name="recommendation_source_spotify_fallback">Spotify unavailable — using YouTube Music</string>
 </resources>

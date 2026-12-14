@@ -436,6 +436,13 @@ fun UiSettings( paddingValues: PaddingValues ) {
             }
 
             header( R.string.smart_recommendations )
+            entry( search, R.string.recommendation_source ) {
+                SettingComponents.EnumEntry(
+                    Preferences.RECOMMENDATION_SOURCE,
+                    R.string.recommendation_source,
+                    R.string.recommendation_source_description
+                )
+            }
             entry( search, R.string.statistics_max_number_of_items ) {
                 SettingComponents.EnumEntry(
                     Preferences.MAX_NUMBER_OF_SMART_RECOMMENDATIONS,

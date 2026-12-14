@@ -206,6 +206,9 @@ sealed class Preferences<T>(
         val MAX_NUMBER_OF_SMART_RECOMMENDATIONS by lazy {
             Enum( preferences, Key.MAX_NUMBER_OF_SMART_RECOMMENDATIONS, "recommendationsNumber", RecommendationsNumber.`5` )
         }
+        val RECOMMENDATION_SOURCE by lazy {
+            Enum( preferences, Key.RECOMMENDATION_SOURCE, "", app.kreate.android.spotify.RecommendationSource.YOUTUBE_MUSIC )
+        }
         val MAX_NUMBER_OF_STATISTIC_ITEMS by lazy {
             Enum( preferences, Key.MAX_NUMBER_OF_STATISTIC_ITEMS, "maxStatisticsItems", MaxStatisticsItems.`10` )
         }
@@ -1740,6 +1743,7 @@ sealed class Preferences<T>(
         const val HOME_LIBRARY_SORT_ORDER = "HomeLibrarySortOrder"
         const val PLAYLIST_SONGS_SORT_ORDER = "PlaylistSongsSortOrder"
         const val MAX_NUMBER_OF_SMART_RECOMMENDATIONS = "MaxNumberOfSmartRecommendations"
+        const val RECOMMENDATION_SOURCE = "RecommendationSource"
         const val MAX_NUMBER_OF_STATISTIC_ITEMS = "MaxNumberOfStatisticItems"
         const val MAX_NUMBER_OF_TOP_PLAYED = "MaxNumberOfTopPlayed"
         const val MAX_NUMBER_OF_SONG_IN_QUEUE = "MaxNumberOfTopPlayed"

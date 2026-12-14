@@ -75,9 +75,11 @@ class LocalPlaylistViewModel(
 
                 withContext( Dispatchers.IO ) {
                     val requestBody = NextBody( videoId =  items.random().id )
+                    app.kreate.android.spotify.RecommendationProvider.playlistSuggestions( items, count.toInt() ) {
                     Innertube.relatedSongs( requestBody )
                              ?.getOrNull()      // If result is null, all subsequence calls are cancelled
                              ?.songs
+                    }
                              ?.filterNot { songItem ->
                                  // Fetched Song may not have properties like [likedAt]
                                  // so the result of [List.any] may be false.
