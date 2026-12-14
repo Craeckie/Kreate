@@ -1131,6 +1131,15 @@ fun MediaItemMenu(
                     )
                 }
 
+                if (!isLocal) MenuEntry(
+                    icon = R.drawable.radio,
+                    text = stringResource(R.string.spotify_recommendations),
+                    onClick = {
+                        onDismiss()
+                        app.kreate.android.spotify.SpotifyRecommendations.enqueueFor(context, player, mediaItem)
+                    }
+                )
+
                 if (!isDownloaded)
                     onDownload?.let { onDownload ->
                         MenuEntry(

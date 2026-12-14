@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="spotify_recommendations">Spotify recommendations</string>
+    <string name="spotify_recommendations_searching">Looking up Spotify recommendations…</string>
+    <string name="spotify_recommendations_none">Spotify recommended nothing that was found on YouTube Music</string>
+    <string name="spotify_recommendations_failed">Spotify recommendations failed</string>
+    <string name="spotify_recommendations_seed_not_found">Song not found on Spotify</string>
+    <string name="spotify_recommendations_no_token">Could not reach Spotify</string>
+    <plurals name="spotify_recommendations_added">
+        <item quantity="one">%1$d Spotify recommendation added to the queue (%2$d not found)</item>
+        <item quantity="other">%1$d Spotify recommendations added to the queue (%2$d not found)</item>
+    </plurals>
+</resources>
