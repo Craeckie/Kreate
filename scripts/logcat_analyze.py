@@ -46,6 +46,12 @@ PATTERNS = [
     ("vr_method",          re.compile(r"Getting online stream url for \"(\S+)\" with method (\S+)")),
     ("unavailable",        re.compile(r"Playability status not OK.*This video is unavailable")),
     # current fallback/validation/rematch flow (InnertubeResolvingDataSource + StatefulPlayerImpl)
+    # before vr_fallback: the same line shape, more specific
+    ("fresh_retry",        re.compile(r"(\S+) failed for (\S+) \(url failed validation\); trying \S+ again \(fresh retry\)")),
+    ("stream_blocked",     re.compile(r"(\S+) was the last rung for (\S+) and a url failed validation on the way; StreamBlockedException")),
+    ("blocked_reresolve",  re.compile(r"Stream urls for (\S+) were blocked; clearing")),
+    ("blocked_persisted",  re.compile(r"Stream urls for (\S+) still blocked after re-resolution")),
+    ("radio_enqueue",      re.compile(r"Spotify radio for (\S+) enqueues: (.*)")),
     ("vr_fallback",        re.compile(r"(\S+) failed for (\S+) \(([^)]+)\); (?:trying|falling back to) (\S+)")),
     ("range_rejected",     re.compile(r"Stream url range (\S+) rejected: HTTP (\d+)")),
     ("marking_unplayable", re.compile(r"(\S+) stream url for (\S+) failed validation")),
@@ -245,6 +251,23 @@ def analyze(lines, filter_video=None, verbose=False):
                       f"({counts['marking_unplayable']}x){' for ' + ', '.join(vids) if vids else ''} "
                       f"— VR-unplayable + IOS pot-blocked; routed to auto-rematch")
 
+    if counts["fresh_retry"]:
+        vids = sorted({g[1] for _, t, g, _ in events if t == "fresh_retry"})
+        issues.append(f"  [INFO] VISIONOS url teaser-blocked, retried with a fresh response "
+                      f"({counts['fresh_retry']}x) for {', '.join(vids)} — chance per response; "
+                      f"only a problem if it repeats for every song")
+
+    if counts["stream_blocked"]:
+        vids = sorted({g[1] for _, t, g, _ in events if t == "stream_blocked"})
+        persisted = counts["blocked_persisted"]
+        issues.append(f"  [WARN] Every rung's url blocked past the teaser ({counts['stream_blocked']}x) "
+                      f"for {', '.join(vids)} — StreamBlockedException, re-resolved instead of rematched"
+                      f"{f'; still blocked after re-resolution {persisted}x' if persisted else ''}")
+
+    radios = [g for _, t, g, _ in events if t == "radio_enqueue"]
+    for seed, ids in radios:
+        issues.append(f"  [INFO] Spotify radio for {seed} enqueued: {ids}")
+
     # Rematch ping-pong: A→B and B→A both present means two dead uploads swap forever.
     swaps = [(g[0], g[1]) for _, t, g, _ in events if t == "rematch_strong" and len(g) > 1]
     pingpong = sorted({frozenset(p) for p in swaps if (p[1], p[0]) in swaps})
@@ -302,6 +325,7 @@ def analyze(lines, filter_video=None, verbose=False):
         "vr_fallback", "range_rejected", "marking_unplayable", "unplayable_exc",
         "rematch_attempt", "rematch_search", "rematch_strong", "rematch_weak",
         "rematch_none", "got_403", "http_403_persisted",
+        "fresh_retry", "stream_blocked", "blocked_reresolve", "blocked_persisted", "radio_enqueue",
         "login_exhausted", "proxy_switch",
         # song-info parse + image loading + UI
         "songinfo_upsert_fail", "missing_field", "image_null",

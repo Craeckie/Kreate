@@ -17,6 +17,17 @@ class UnplayableException(
     cause: Throwable? = null
 ): PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)
 
+/**
+ * The song is available, but every url the resolver got was blocked past the teaser (HTTP 403
+ * on later byte ranges). Not an [UnplayableException]: the player re-resolves instead of
+ * rematching the song to another video.
+ */
+@UnstableApi
+class StreamBlockedException(
+    message: String? = null,
+    cause: Throwable? = null
+): PlaybackException(message, cause, ERROR_CODE_IO_BAD_HTTP_STATUS)
+
 @UnstableApi
 class LoginRequiredException(
     message: String? = null,

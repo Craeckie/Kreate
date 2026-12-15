@@ -14,7 +14,11 @@ Two failure modes are checked, both bounded so the run is quick:
   2. n-throttling     -> first buffer is fast, the rest crawls below real-time so
      playback stalls once the buffer drains.  Sampled for a few seconds only.
 
-Usage:  python3 vr_probe.py [videoId ...] [--client VR|IOS|VISIONOS|both|all]
+Usage:  python3 vr_probe.py [videoId ...] [--client VR|IOS|VISIONOS|both|all] [--repeat N]
+
+--repeat N fetches N fresh player responses per client and counts how many urls
+are blocked past the teaser (0s ok, tail 403) -- VISIONOS urls are blocked by
+chance per response, so one probe says little about a video.
 """
 import json
 import sys
@@ -175,11 +179,39 @@ def diagnose(name, video_id):
         print(f"  [{name}] *** THROTTLED below real-time -> playback will stall ***")
 
 
+def block_rate(name, video_id, n):
+    """Fetch n fresh responses; count urls whose start plays but whose tail is refused."""
+    cfg = CLIENTS[name]
+    blocked = ok = other = 0
+    for _ in range(n):
+        ps, fmt = resolve(cfg, video_id)
+        if ps.get("status") != "OK" or not fmt or "url" not in fmt:
+            other += 1
+            continue
+        url, ua = fmt["url"], cfg["ua"]
+        q = parse_qs(urlparse(url).query)
+        clen = int(fmt.get("contentLength") or q.get("clen", [0])[0] or 0)
+        head, _ = range_get(url, ua, 0, 1024)
+        tail, _ = range_get(url, ua, max(clen - 1024, 0), 1024) if clen else (head, 0)
+        ok_codes = (200, 206)
+        if head in ok_codes and tail in ok_codes:
+            ok += 1
+        elif head in ok_codes:
+            blocked += 1
+        else:
+            other += 1
+    print(f"  [{name}] {n} fresh responses: {ok} ok, {blocked} blocked past the teaser, "
+          f"{other} other failures")
+
+
 def main():
     args = sys.argv[1:]
     which = "both"
+    repeat = 0
     if "--client" in args:
         i = args.index("--client"); which = args[i + 1]; del args[i:i + 2]
+    if "--repeat" in args:
+        i = args.index("--repeat"); repeat = int(args[i + 1]); del args[i:i + 2]
     vids = args or ["dQw4w9WgXcQ"]
     names = {"VR": ["VR"], "IOS": ["IOS"], "VISIONOS": ["VISIONOS"],
              "both": ["VR", "IOS"], "all": ["VR", "IOS", "VISIONOS"]}[which]
@@ -187,7 +219,7 @@ def main():
         print(f"\n=== {vid} ===")
         for name in names:
             try:
-                diagnose(name, vid)
+                block_rate(name, vid, repeat) if repeat else diagnose(name, vid)
             except Exception as e:
                 print(f"  [{name}] failed: {type(e).__name__}: {e}")
 

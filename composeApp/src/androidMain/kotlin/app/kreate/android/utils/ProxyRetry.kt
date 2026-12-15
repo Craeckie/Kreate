@@ -4,7 +4,7 @@ import java.io.IOException
 
 /**
  * Marks a resolver-chain failure as "this proxy is exhausted" rather than a fatal/unrelated
- * error — thrown by [app.kreate.di]'s `fallbackOrThrow` for the terminal branches that are
+ * error — thrown by `app.kreate.di.terminalException` for the terminal branches that are
  * plausibly caused by the active proxy being blocked, so [retryAcrossProxies] knows to switch
  * proxies and retry rather than surface the failure immediately.
  */

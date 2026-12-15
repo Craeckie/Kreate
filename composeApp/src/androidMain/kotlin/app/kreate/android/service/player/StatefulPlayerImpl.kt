@@ -62,6 +62,7 @@ import it.fast4x.rimusic.service.MissingDecipherKeyException
 import it.fast4x.rimusic.service.NoInternetException
 import it.fast4x.rimusic.service.PlayableFormatNotFoundException
 import it.fast4x.rimusic.service.UnknownException
+import it.fast4x.rimusic.service.StreamBlockedException
 import it.fast4x.rimusic.service.UnplayableException
 import it.fast4x.rimusic.utils.AppLifecycleTracker
 import it.fast4x.rimusic.utils.TimerJob
@@ -149,6 +150,8 @@ class StatefulPlayerImpl(
     private var errorTimestamp = 0L
     private var lastErrorMessage = ""
     private val retried403Songs  = mutableSetOf<String>()
+    /** Songs re-resolved once after a [StreamBlockedException], reset on STATE_READY. */
+    private val reresolvedBlockedSongs = mutableSetOf<String>()
     /** Songs for which we already attempted an automatic rematch this session. */
     private val rematchedSongs   = mutableSetOf<String>()
     /** Songs whose corrupted streaming-cache entry we already evicted this session. */
@@ -668,6 +671,7 @@ class StatefulPlayerImpl(
         when( t ) {
             is PlayableFormatNotFoundException,
             is UnplayableException,
+            is StreamBlockedException,
             is LoginRequiredException,
             is NoInternetException,
             is UnknownException,
@@ -935,6 +939,21 @@ class StatefulPlayerImpl(
             logger.w { "Playback HTTP ${rootCause.responseCode} for ${currentMediaItem?.mediaId}" }
         }
 
+        // ── Blocked urls: the song exists, so ask for fresh urls, never rematch ──
+        // VISIONOS urls are teaser-blocked by chance per player response; a new resolution
+        // a moment later usually plays. One retry per song, then the normal error path.
+        if( rootCause is StreamBlockedException ) {
+            val songId = currentMediaItem?.mediaId
+            if( songId != null && reresolvedBlockedSongs.add( songId ) ) {
+                logger.i { "Stream urls for $songId were blocked; clearing cached url and re-resolving once" }
+                clearCachedStreamUrlOf( songId )
+                seekToDefaultPosition()
+                prepare()
+                return
+            }
+            logger.w { "Stream urls for ${currentMediaItem?.mediaId} still blocked after re-resolution" }
+        }
+
         // ── Auto-rematch for unavailable / unresolvable songs ─────────────────
         if( (rootCause is UnplayableException || rootCause is PlayableFormatNotFoundException)
             && currentMediaItem != null
@@ -990,6 +1009,7 @@ class StatefulPlayerImpl(
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_READY) {
             retried403Songs.clear()
+            reresolvedBlockedSongs.clear()
             rematchedSongs.clear()
             cacheRecoveredSongs.clear()
         }

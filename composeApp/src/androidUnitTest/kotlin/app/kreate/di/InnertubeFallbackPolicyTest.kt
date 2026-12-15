@@ -49,11 +49,45 @@ class InnertubeFallbackPolicyTest {
         )
     }
 
+    /** #887: a VISIONOS url is teaser-blocked by chance per response; one fresh response first. */
     @Test
-    fun visionOsUrlRejectedFallsToIos() {
+    fun visionOsUrlRejectedRetriesVisionOsFreshOnce() {
+        assertEquals(
+            Fallback(METHOD_VISIONOS, withPoToken = false, fresh = true),
+            nextFallback(METHOD_VISIONOS, urlRejected, hadPoToken = false, hadFreshRetry = false)
+        )
+    }
+
+    @Test
+    fun visionOsUrlRejectedAfterFreshRetryFallsToIos() {
         assertEquals(
             Fallback(METHOD_IOS, withPoToken = true),
-            nextFallback(METHOD_VISIONOS, urlRejected, hadPoToken = false)
+            nextFallback(METHOD_VISIONOS, urlRejected, hadPoToken = false, hadFreshRetry = true)
+        )
+    }
+
+    @Test
+    fun freshRetryKeepsAnExistingPoToken() {
+        assertEquals(
+            Fallback(METHOD_VISIONOS, withPoToken = true, fresh = true),
+            nextFallback(METHOD_VISIONOS, urlRejected, hadPoToken = true, hadFreshRetry = false)
+        )
+    }
+
+    @Test
+    fun noFreshRetryForIosOrAndroid() {
+        assertEquals(
+            Fallback(METHOD_ANDROID, withPoToken = false),
+            nextFallback(METHOD_IOS, urlRejected, hadPoToken = true, hadFreshRetry = false)
+        )
+        assertNull(nextFallback(METHOD_ANDROID, urlRejected, hadPoToken = false, hadFreshRetry = false))
+    }
+
+    @Test
+    fun visionOsOtherExceptionGetsNoFreshRetry() {
+        assertEquals(
+            Fallback(METHOD_IOS, withPoToken = true),
+            nextFallback(METHOD_VISIONOS, otherException, hadPoToken = false, hadFreshRetry = false)
         )
     }
 

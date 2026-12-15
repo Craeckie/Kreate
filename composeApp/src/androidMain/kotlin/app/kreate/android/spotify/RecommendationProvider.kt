@@ -66,6 +66,7 @@ object RecommendationProvider {
         val skip = radioMemory.skipFor( mediaItem.mediaId )
         val batch = SpotifyRecommendations.recommend( context, listOf( seed ), skip, RADIO_RESULTS )
         logger.i { "Spotify radio for ${mediaItem.mediaId}: ${batch.songs.size} matched, ${batch.missed} not found" }
+        logger.i { "Spotify radio for ${mediaItem.mediaId} enqueues: ${batch.songs.joinToString( " " ) { it.key }}" }
         radioMemory.record( mediaItem.mediaId, batch.songs.map { it.key }, batch.spotifyIds )
         batch.songs.map { it.asMediaItem }
     }

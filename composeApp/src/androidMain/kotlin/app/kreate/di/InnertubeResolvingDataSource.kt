@@ -36,6 +36,7 @@ import it.fast4x.rimusic.service.LoginRequiredException
 import it.fast4x.rimusic.service.MissingDecipherKeyException
 import it.fast4x.rimusic.service.NoInternetException
 import it.fast4x.rimusic.service.PlayableFormatNotFoundException
+import it.fast4x.rimusic.service.StreamBlockedException
 import it.fast4x.rimusic.service.UnplayableException
 import it.fast4x.rimusic.utils.isNetworkAvailable
 import kotlinx.coroutines.CoroutineScope
@@ -65,8 +66,8 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 
-/** Resolver chain hops past which [fallbackOrThrow] gives up rather than keep retrying. */
-private const val MAX_FALLBACK_DEPTH = 5
+/** Resolver chain hops past which [runResolverChain] gives up rather than keep retrying. */
+private const val MAX_FALLBACK_DEPTH = 6
 
 /**
  * Store id of song just added to the database.
@@ -294,15 +295,19 @@ private suspend fun validateStreamUrl( streamUrl: String, contentLength: Long? )
 }
 //</editor-fold>
 //<editor-fold desc="Get response">
+/**
+ * Runs one rung of the resolver chain ([method], with [poToken] if given) for [songId]. Never
+ * recurses: what to try after a failure is [runResolverChain]'s job, so an exception thrown by
+ * a later rung can never be caught here and start the chain over.
+ */
 @OptIn(ExperimentalSerializationApi::class)
-private suspend fun makeStreamCache(
+private suspend fun resolveRung(
     songId: String,
     isConnectionMetered: Boolean,
     audioQuality: AudioQualityFormat,
-    method: Int = METHOD_VISIONOS,
-    poToken: PoTokenResult? = null,
-    depth: Int = 0
-): StreamCache {
+    method: Int,
+    poToken: PoTokenResult?
+): RungOutcome<StreamCache> {
     logger.v { "Getting online stream url for \"$songId\" with method ${methodName(method)}" }
     logger.d { "Is connection metered: $isConnectionMetered" }
     logger.d { "Audio format: $audioQuality" }
@@ -344,113 +349,81 @@ private suspend fun makeStreamCache(
         val validateResult = validateStreamUrl( streamUrl, format.contentLength?.toLong() )
         //</editor-fold>
 
-        return if( validateResult ) {
-            // Progressive (ANDROID itag 18/22) responses often omit contentLength in the JSON;
-            // recover it from the url's `clen` param, else leave UNSET so ExoPlayer reads to EOF
-            // (never CHUNK_LENGTH — that would truncate a progressive stream at 512KB). Computed
-            // before the upsert below so the recovered value — not a NULL — is what gets
-            // persisted; a NULL column also breaks the tail-range probe in [validateStreamUrl]
-            // on the next resolution.
-            val contentLength = format.contentLength?.toLong()
-                ?: Regex("[?&]clen=(\\d+)").find( streamUrl )?.groupValues?.get( 1 )?.toLongOrNull()
-                ?: C.LENGTH_UNSET.toLong()
+        if( !validateResult )
+            return RungOutcome.Failed( RungFailure.UrlRejected )
 
-            upsertSongFormat( songId, format, contentLength.takeIf { it != C.LENGTH_UNSET.toLong() } )
+        // Progressive (ANDROID itag 18/22) responses often omit contentLength in the JSON;
+        // recover it from the url's `clen` param, else leave UNSET so ExoPlayer reads to EOF
+        // (never CHUNK_LENGTH — that would truncate a progressive stream at 512KB). Computed
+        // before the upsert below so the recovered value — not a NULL — is what gets
+        // persisted; a NULL column also breaks the tail-range probe in [validateStreamUrl]
+        // on the next resolution.
+        val contentLength = format.contentLength?.toLong()
+            ?: Regex("[?&]clen=(\\d+)").find( streamUrl )?.groupValues?.get( 1 )?.toLongOrNull()
+            ?: C.LENGTH_UNSET.toLong()
 
-            logger.i { "Resolved $songId via ${methodName(method)}" }
+        upsertSongFormat( songId, format, contentLength.takeIf { it != C.LENGTH_UNSET.toLong() } )
 
-            val expiredTimeMillis = System.currentTimeMillis() +
-                (response.streamingData?.expiresInSeconds?.toLong()?.times(1000L) ?: 1.hours.inWholeMilliseconds)
-            StreamCache(cpn, contentLength, streamUrl, expiredTimeMillis)
-        } else {
-            fallbackOrThrow( songId, isConnectionMetered, audioQuality, method, poToken, depth, RungFailure.UrlRejected )
-        }
+        logger.i { "Resolved $songId via ${methodName(method)}" }
+
+        val expiredTimeMillis = System.currentTimeMillis() +
+            (response.streamingData?.expiresInSeconds?.toLong()?.times(1000L) ?: 1.hours.inWholeMilliseconds)
+        return RungOutcome.Resolved( StreamCache(cpn, contentLength, streamUrl, expiredTimeMillis) )
     } catch( e: Exception ) {
-        return fallbackOrThrow( songId, isConnectionMetered, audioQuality, method, poToken, depth, RungFailure.Threw(e) )
+        return RungOutcome.Failed( RungFailure.Threw(e) )
     }
 }
 
 /**
- * Decides, logs and executes the resolver's next hop (or gives up) after [method] failed for
- * [songId] with [failure]. The decision itself lives in the pure [nextFallback] table; this
- * function's job is only to turn that decision into a PO token (generating one when needed) and
- * either a recursive [makeStreamCache] call or a thrown exception.
+ * Walks the whole chain for [songId] via [runResolverChain] (decisions in [nextFallback]) and,
+ * when it is exhausted, logs and throws [terminalException] — after the two checks that need
+ * the device: a DNS failure while offline becomes [NoInternetException], and a parser
+ * [MissingFieldException] is shown as a toast because it means the response format changed.
  *
- * [depth] guards against a chain that — through a bug in [nextFallback] or a future rung added
- * to it — stops terminating; [MAX_FALLBACK_DEPTH] is comfortably above the longest legitimate
- * chain (VISIONOS -> VISIONOS+pot -> IOS+pot -> ANDROID, depth 3).
+ * [MAX_FALLBACK_DEPTH] is above the longest legitimate chain (VISIONOS -> VISIONOS+pot ->
+ * VISIONOS fresh -> IOS -> IOS+pot -> ANDROID, 5 hops).
  */
-@OptIn(ExperimentalSerializationApi::class)
-private suspend fun fallbackOrThrow(
+private suspend fun makeStreamCache(
     songId: String,
     isConnectionMetered: Boolean,
-    audioQuality: AudioQualityFormat,
-    method: Int,
-    poToken: PoTokenResult?,
-    depth: Int,
-    failure: RungFailure
-): StreamCache {
-    if( depth >= MAX_FALLBACK_DEPTH ) {
-        logger.w { "Resolver chain for $songId exceeded $MAX_FALLBACK_DEPTH hops; giving up" }
-        throw ProxyExhaustedException( UnplayableException( "resolver chain exhausted" ) )
-    }
-
-    var next = nextFallback( method, failure, hadPoToken = poToken != null )
-    var pot: PoTokenResult? = null
-    if( next?.withPoToken == true ) {
-        pot = poToken ?: tryGetPoToken( songId )
-        if( pot == null && next.method == method ) {
-            // A same-rung retry needs a pot we cannot produce: behave as if that retry had
-            // already failed, so the chain moves on instead of calling the same rung again
-            // with the same (null) pot it just failed with.
-            next = nextFallback( method, failure, hadPoToken = true )
-            if( next?.withPoToken == true ) pot = null   // downstream rung will attempt its own pot retry
-        }
-    }
-
-    if( next == null ) {
-        when( failure ) {
-            is RungFailure.UrlRejected -> {
-                logger.w { "${methodName(method)} url for $songId failed validation; no rung left, marking unplayable" }
-                throw ProxyExhaustedException( UnplayableException( "Stream url unplayable (blocked past teaser)" ) )
-            }
-            is RungFailure.Threw -> {
-                val e = failure.cause
-                when( e ) {
-                    is UnknownHostException,
-                    is UnresolvedAddressException -> {
-                        // Make sure it's not a temporary network fluctuation
-                        if( !ConnectivityUtils.isAvailable.value )
-                            throw NoInternetException(e)
-                    }
-
-                    // Only show this exception because this needs update
-                    // Other errors might be because of unsuccessful stream extraction
-                    is MissingFieldException -> {
-                        e.message?.also( Toaster::e )
-                        logger.e( "", e )
-                    }
+    audioQuality: AudioQualityFormat
+): StreamCache = runResolverChain(
+    songId = songId,
+    maxDepth = MAX_FALLBACK_DEPTH,
+    getPoToken = { tryGetPoToken( songId ) },
+    rung = { method, poToken -> resolveRung( songId, isConnectionMetered, audioQuality, method, poToken ) },
+    exhausted = { method, failure, sawUrlRejected ->
+        if( failure is RungFailure.Threw ) {
+            val e = failure.cause
+            when( e ) {
+                is UnknownHostException,
+                is UnresolvedAddressException -> {
+                    // Make sure it's not a temporary network fluctuation
+                    if( !ConnectivityUtils.isAvailable.value )
+                        throw NoInternetException(e)
                 }
-                // A blocked proxy (IOException) or a flagged IP (LOGIN_REQUIRED "not a bot")
-                // rather than a fatal/content error — let retryAcrossProxies decide whether
-                // to switch proxies and retry.
-                if( isProxyPlausible( e ) ) {
-                    if( e is LoginRequiredException )
-                        logger.i { "LOGIN_REQUIRED on last rung for $songId (${e.message}); handing to proxy rotation" }
-                    throw ProxyExhaustedException(e)
+
+                // Only show this exception because this needs update
+                // Other errors might be because of unsuccessful stream extraction
+                is MissingFieldException -> {
+                    e.message?.also( Toaster::e )
+                    logger.e( "", e )
                 }
-                throw e
             }
         }
+        val terminal = terminalException( failure, sawUrlRejected )
+        val root = (terminal as? ProxyExhaustedException)?.cause ?: terminal
+        when {
+            root is StreamBlockedException ->
+                logger.w { "${methodName(method)} was the last rung for $songId and a url failed validation on the way; StreamBlockedException (no rematch)" }
+            root is LoginRequiredException ->
+                logger.i { "LOGIN_REQUIRED on last rung for $songId (${root.message}); handing to proxy rotation" }
+            else ->
+                logger.w { "${methodName(method)} was the last rung for $songId; giving up with ${root::class.simpleName}: ${root.message}" }
+        }
+        throw terminal
     }
-
-    val why = when( failure ) {
-        is RungFailure.UrlRejected -> "url failed validation"
-        is RungFailure.Threw       -> "${failure.cause::class.simpleName}: ${failure.cause.message}"
-    }
-    logger.i { "${methodName(method)} failed for $songId ($why); trying ${methodName(next.method)}${if( pot != null ) " with PO token" else ""}" }
-    return makeStreamCache( songId, isConnectionMetered, audioQuality, next.method, pot, depth + 1 )
-}
+)
 
 private fun tryGetPoToken( songId: String ): PoTokenResult? {
     return try {
