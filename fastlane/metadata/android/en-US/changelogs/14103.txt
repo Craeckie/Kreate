@@ -1,0 +1,7 @@
+## ✨ New Features
+- 🎧 **Spotify recommendations** — a new setting switches radio and playlist suggestions from YouTube Music to Spotify; Spotify recommendations are also available from the song menu
+
+## 🐛 Fixes
+- ▶️ **Playback** — songs that YouTube briefly refused to stream are retried with a fresh link instead of being reported as unavailable, and no longer trigger the "replace this song?" dialog
+
+**Full Changelog**: https://github.com/Craeckie/Kreate/compare/v2.2.3-2...v2.2.3-3
