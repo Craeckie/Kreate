@@ -65,10 +65,12 @@ kotlin {
             implementation(libs.vlcj)
         }
         androidMain.dependencies {
-            implementation( projects.metrolistInnertube )
+            implementation(projects.innertubex)
 
             implementation(libs.kotlinx.coroutines.guava)
             implementation(libs.nanojson)
+            // VisionOs/Android stream helpers; upstream no longer brings it in
+            implementation(libs.newpipe.extractor)
             implementation(libs.androidx.webkit)
 
             implementation( libs.androidx.glance.widgets )

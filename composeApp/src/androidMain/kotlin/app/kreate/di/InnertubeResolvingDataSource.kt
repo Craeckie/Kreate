@@ -82,7 +82,7 @@ private val justInserted = AtomicReference("")
  */
 private val streamUrls = SingleFlight<String, StreamCache>()
 private val logger = Logger.withTag("dataspec")
-private val poTokenGenerator by lazy { PoTokenGenerator() }
+private val poTokenGenerator by lazy { PoTokenGenerator( get<Context>( Context::class.java ) ) }
 private val jsonParser =
     Json {
         ignoreUnknownKeys = true

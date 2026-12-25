@@ -39,15 +39,12 @@ UPSTREAM = "upstream/main"
 # A merge must never quietly hand these back to upstream.
 PROTECTED: list[tuple[str, str]] = [
     ("modules/innertube", "submodule pointer -- Craeckie fork, needs SSH to bump"),
-    ("modules/metrolist", "submodule pointer -- Craeckie fork, needs SSH to bump"),
-    ("composeApp/src/androidMain/kotlin/com/metrolist/music/utils/YTPlayerUtils.kt",
-     "dead code here -- zero callers; our resolver is AndroidVrStreamHelper"),
     ("composeApp/src/androidMain/kotlin/com/metrolist/music/utils/cipher/",
-     "serves only the dead YTPlayerUtils path"),
+     "no resolver uses it since YTPlayerUtils went; MainApplication still initializes it"),
     ("composeApp/src/androidMain/kotlin/com/metrolist/music/utils/potoken/PoTokenGenerator.kt",
-     "upstream swaps the two PO tokens; our live ANDROID_VR path needs the video-bound one first"),
+     "upstream swaps the two PO tokens; our live path needs the video-bound one first"),
     ("composeApp/src/androidMain/kotlin/app/kreate/di/InnertubeResolvingDataSource.kt",
-     "our resolver is AndroidVrStreamHelper; upstream re-adds the YTPlayerUtils path"),
+     "our resolver is VisionOsStreamHelper + fallback chain; upstream extracts through InnerTubeX"),
     ("composeApp/src/androidMain/assets/solver/",
      "~400KB of JS referenced by nothing once the cipher rewrite is kept out"),
     (".github/workflows/build-all-flavors-weekly.yml",
@@ -65,6 +62,8 @@ ALWAYS_REVIEW: list[tuple[str, str]] = [
     ("composeApp/src/androidMain/kotlin/app/kreate/android/service/", "playback service"),
     ("composeApp/src/androidMain/kotlin/app/kreate/di/PlayerModule.kt", "ExoPlayer data source chain"),
     ("gradle/libs.versions.toml", "versionCode/versionName use our Debian-style scheme"),
+    ("modules/innertubex/build.gradle.kts",
+     "innertubex is vendored upstream code (session, library, account); take their tree, check the build file"),
 ]
 
 
@@ -209,9 +208,13 @@ def main() -> int:
     print(f"\n=== merging {theirs} ===")
     subprocess.run(["git", "merge", "--no-commit", "--no-ff", theirs], check=False)
     for path, reason in buckets["protected"]:
-        if git_ok("checkout", "--ours", "--", path) or git_ok("checkout", "HEAD", "--", path):
-            subprocess.run(["git", "add", "--", path], check=False)
-            print(f"  resolved to ours: {path}")
+        # Not `checkout --ours`: on a file git merged clean it succeeds and keeps
+        # upstream's changes. Restore from HEAD, or drop a path we do not have.
+        if git_ok("cat-file", "-e", f"HEAD:{path}"):
+            subprocess.run(["git", "checkout", "HEAD", "--", path], check=True)
+        else:
+            subprocess.run(["git", "rm", "-rfq", "--ignore-unmatch", "--", path], check=True)
+        print(f"  resolved to ours: {path}")
     remaining = git("diff", "--name-only", "--diff-filter=U")
     print("\nStill unresolved:")
     print("  " + ("\n  ".join(remaining.splitlines()) if remaining else "(none)"))
