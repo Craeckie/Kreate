@@ -1,30 +1,44 @@
 package app.kreate.android.utils
 
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.edit
 import app.kreate.android.Preferences
 import app.kreate.android.R
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import me.knighthat.utils.Toaster
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
-import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "ProxyManager"
 
 object ProxyManager {
 
     private val checking = AtomicBoolean(false)
+
+    /**
+     * The sticky pointer routing reads. Proxy switches happen on OkHttp and player threads, where
+     * [Preferences] silently drops writes, so this changes at once and the preference follows.
+     */
+    private val active = AtomicInteger(0)
+
+    /** Reachability test used by the health check, replaced in tests. */
+    internal var healthProbe: (Proxy) -> Boolean = ::probe
+
+    /** The most recently started health check. */
+    internal var lastCheck: Job? = null
+        private set
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -36,11 +50,30 @@ object ProxyManager {
     /** Replace the configured proxy list, clamping the active index if it shrank out of bounds. */
     fun setList(entries: List<ProxyEntry>) {
         Preferences.PROXY_LIST.value = json.encodeToString(entries)
-        if (Preferences.PROXY_ACTIVE_INDEX.value >= entries.size)
-            Preferences.PROXY_ACTIVE_INDEX.value = 0
+        if (activeIndex() >= entries.size)
+            setActiveIndex(0)
     }
 
-    fun activeIndex(): Int = Preferences.PROXY_ACTIVE_INDEX.value
+    fun activeIndex(): Int = active.get()
+
+    private fun setActiveIndex(index: Int) {
+        active.set(index)
+        persistActiveIndex()
+    }
+
+    /** Write the pointer to [Preferences], which only accepts writes on the main thread. */
+    private fun persistActiveIndex() {
+        // Reads the pointer when it runs, so a late post can't store an outdated value
+        val write = Runnable { Preferences.PROXY_ACTIVE_INDEX.value = active.get() }
+
+        if (Looper.myLooper() == Looper.getMainLooper())
+            write.run()
+        else
+            Handler(Looper.getMainLooper()).post(write)
+    }
+
+    /** Take over the persisted pointer. */
+    internal fun loadActiveIndex() = active.set(Preferences.PROXY_ACTIVE_INDEX.value)
 
     fun addEntry(entry: ProxyEntry) = setList(list() + entry)
 
@@ -49,14 +82,14 @@ object ProxyManager {
         val current = list()
         val wasActive = current.indexOf(entry) == activeIndex()
         setList(current - entry)
-        if (wasActive) Preferences.PROXY_ACTIVE_INDEX.value = 0
+        if (wasActive) setActiveIndex(0)
     }
 
+    private fun entryAt(index: Int): ProxyEntry? =
+        if (Preferences.IS_PROXY_ENABLED.value) list().getOrNull(index) else null
+
     /** The current sticky proxy, or `null` when disabled or no entries are configured. */
-    fun currentProxy(): Proxy? {
-        if (!Preferences.IS_PROXY_ENABLED.value) return null
-        return list().getOrNull(activeIndex())?.toProxy()
-    }
+    fun currentProxy(): Proxy? = entryAt(activeIndex())?.toProxy()
 
     /**
      * Advance the sticky active proxy past [from] (a no-op unless [from] still matches the
@@ -64,41 +97,34 @@ object ProxyManager {
      * switch). Returns the resulting active index.
      */
     fun switchToNextProxy(from: Int): Int {
-        val rotation = ProxyRotation(list(), activeIndex()).next(from)
-        if (rotation.activeIndex != Preferences.PROXY_ACTIVE_INDEX.value) {
-            Logger.i(TAG) { "Switching active proxy: index $from -> ${rotation.activeIndex}" }
-            Preferences.PROXY_ACTIVE_INDEX.value = rotation.activeIndex
+        val next = ProxyRotation(list(), from).next(from).activeIndex
+        // Only one of several threads failing on the same proxy gets to switch
+        if (next != from && active.compareAndSet(from, next)) {
+            Logger.i(TAG) { "Switching active proxy: index $from -> $next" }
+            persistActiveIndex()
         }
-        return rotation.activeIndex
+        return activeIndex()
     }
 
     /**
-     * OkHttp ProxySelector consulted on every new connection.
+     * Routes every call of a client through the active proxy.
      *
      * Routing is **prefs-driven and fail-closed**: when the proxy is enabled, every
-     * connection uses the active configured proxy — never direct. [connectFailed] does NOT
+     * connection uses the active configured proxy — never direct. A failed connection does NOT
      * downgrade to [Proxy.NO_PROXY] so that a transient failure cannot leak a
-     * direct-egress request while the proxy is enabled; it advances the sticky pointer instead.
+     * direct-egress request while the proxy is enabled.
      */
-    val proxySelector: ProxySelector = object : ProxySelector() {
-        override fun select(uri: URI?): List<Proxy> =
-            listOf(currentProxy() ?: Proxy.NO_PROXY)
+    val routing: Interceptor = ProxyRouting({ entryAt(activeIndex()) }, ::onConnectFailed)
 
-        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-            if (!Preferences.IS_PROXY_ENABLED.value) return
+    /**
+     * OkHttp reports every failed connect here, cancelled calls included, so this alone never
+     * switches proxies: the health check does, if the active one really is unreachable.
+     */
+    internal fun onConnectFailed(uri: URI?) {
+        if (!Preferences.IS_PROXY_ENABLED.value) return
 
-            Logger.w(TAG) { "Proxy connection to $uri failed — scheduling health recheck" }
-            scheduleCheck()
-            // Do NOT fall back to direct: traffic fails closed when proxy is enabled.
-
-            indexOf(sa)?.let { switchToNextProxy(it) }
-        }
-    }
-
-    private fun indexOf(sa: SocketAddress?): Int? {
-        val inet = sa as? InetSocketAddress ?: return null
-        val index = list().indexOfFirst { it.host == inet.hostString && it.port == inet.port }
-        return index.takeIf { it >= 0 }
+        Logger.w(TAG) { "Proxy connection to $uri failed — scheduling health recheck" }
+        scheduleCheck()
     }
 
     /**
@@ -107,6 +133,7 @@ object ProxyManager {
      * proxy setting into it.
      */
     fun initialize() {
+        loadActiveIndex()
         migrateLegacyProxyIfNeeded()
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -142,15 +169,19 @@ object ProxyManager {
     }
 
     /**
-     * Schedule a non-blocking background proxy probe.
-     * Only drives health-logging — routing is determined by prefs, not this probe.
+     * Schedule a non-blocking background probe of the active proxy, switching to the next one
+     * if it is unreachable.
      */
     fun scheduleCheck() {
         if (!checking.compareAndSet(false, true)) return
-        CoroutineScope(Dispatchers.IO).launch {
+        lastCheck = CoroutineScope(Dispatchers.IO).launch {
             try {
-                val reachable = currentProxy()?.let(::probe) == true
+                val index = activeIndex()
+                val proxy = entryAt(index)?.toProxy() ?: return@launch
+
+                val reachable = healthProbe(proxy)
                 Logger.i(TAG) { "Proxy health check: ${if (reachable) "reachable" else "unreachable"}" }
+                if (!reachable) switchToNextProxy(index)
             } finally {
                 checking.set(false)
             }

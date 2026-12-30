@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.kreate.android.Preferences
 import app.kreate.android.R
 import app.kreate.android.utils.ProxyEntry
 import app.kreate.android.utils.ProxyManager
@@ -62,6 +63,8 @@ fun ProxyListDialog( onDismiss: () -> Unit ) {
     var reachability by remember { mutableStateOf<Map<ProxyEntry, Boolean>>( emptyMap() ) }
     var showAddDialog by remember { mutableStateOf( false ) }
     var removingEntry by remember { mutableStateOf<ProxyEntry?>( null ) }
+    // Read from the preference, so the marker follows a switch made while the dialog is open
+    val activeIndex by Preferences.PROXY_ACTIVE_INDEX
 
     LaunchedEffect( entries ) {
         reachability = withContext( Dispatchers.IO ) { ProxyManager.probeAll() }
@@ -135,14 +138,14 @@ fun ProxyListDialog( onDismiss: () -> Unit ) {
                         BasicText(
                             text = entry.toString(),
                             style =
-                                if( index == ProxyManager.activeIndex() )
+                                if( index == activeIndex )
                                     typography().xs.semiBold
                                 else
                                     typography().xs.medium,
                             modifier = Modifier.weight(1f)
                         )
 
-                        if( index == ProxyManager.activeIndex() )
+                        if( index == activeIndex )
                             Icon(
                                 painter = painterResource( R.drawable.checked_filled ),
                                 contentDescription = null,

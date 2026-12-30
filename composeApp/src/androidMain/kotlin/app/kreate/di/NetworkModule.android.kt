@@ -97,7 +97,7 @@ actual val networkModule: Module = module {
         )
 
         OkHttpClient.Builder()
-                    .proxySelector( ProxyManager.proxySelector )
+                    .addInterceptor( ProxyManager.routing )
                     .dns( get() )
                     .addInterceptor( interceptor )
                     .build()
