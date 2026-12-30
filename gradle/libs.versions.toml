@@ -1,8 +1,8 @@
 
 [versions]
 # App properties
-versionCode = "14103"
-versionName = "2.2.3-3"
+versionCode = "14301"
+versionName = "2.2.5-1"
 compileSdk = "36"
 minSdk = "23"
 

@@ -1,0 +1,8 @@
+## 🐛 Fixes
+- 🌐 **Proxy switching** — switching to another proxy now takes effect at once, and no longer shows "Error occurs! Please submit report with log(s)"
+- 🔁 **Proxy list** — a cancelled or single failed connection no longer switches away from a working proxy; an unreachable proxy still does
+
+## 🔧 Changes
+- 📦 **Upstream 2.2.5** — now based on Kreate 2.2.5: YouTube login, account info and library sync run on a new library (InnerTubeX)
+
+**Full Changelog**: https://github.com/Craeckie/Kreate/compare/v2.2.3-3...v2.2.5-1
