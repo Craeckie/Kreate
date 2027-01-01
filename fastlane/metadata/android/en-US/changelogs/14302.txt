@@ -1,0 +1,5 @@
+## 🐛 Fixes
+- 🔎 **Search with proxies** — when YouTube blocks search for one proxy, the next configured proxy is used, while playback stays on the active one
+- ⚠️ **Search results** — a failed search now shows an error with a retry button instead of loading forever
+
+**Full Changelog**: https://github.com/Craeckie/Kreate/compare/v2.2.5-1...v2.2.5-2

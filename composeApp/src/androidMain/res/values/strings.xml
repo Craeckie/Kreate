@@ -17,6 +17,7 @@
     <string name="similar_artists">Similar artists</string>
     <string name="playlists_you_might_like">Playlists you might like</string>
     <string name="an_error_has_occurred">An error has occurred</string>
+    <string name="retry">Retry</string>
     <string name="albums">Albums</string>
     <string name="artists">Artists</string>
     <string name="enter_the_playlist_name">Enter the playlist name</string>

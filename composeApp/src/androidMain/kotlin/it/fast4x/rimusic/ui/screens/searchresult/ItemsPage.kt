@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -53,13 +55,14 @@ inline fun <T : Innertube.Item> ItemsPage(
     val lazyListState = rememberLazyListState()
 
     var itemsPage by persist<Innertube.ItemsPage<T>?>(tag)
+    var loadError by remember(tag) { mutableStateOf<Throwable?>(null) }
 
     LaunchedEffect(lazyListState, updatedItemsPageProvider) {
         val currentItemsPageProvider = updatedItemsPageProvider ?: return@LaunchedEffect
 
         snapshotFlow { lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" } }
             .collect { shouldLoadMore ->
-                if (!shouldLoadMore) return@collect
+                if (!shouldLoadMore || loadError != null) return@collect
 
                 withContext(Dispatchers.IO) {
                     currentItemsPageProvider(itemsPage?.continuation)
@@ -71,7 +74,7 @@ inline fun <T : Innertube.Item> ItemsPage(
                     } else {
                         itemsPage += it
                     }
-                }?.exceptionOrNull()?.printStackTrace()
+                }?.exceptionOrNull()?.also { loadError = it }?.printStackTrace()
             }
     }
 
@@ -119,7 +122,13 @@ inline fun <T : Innertube.Item> ItemsPage(
                 }
             }
 
-            if (!(itemsPage != null && itemsPage?.continuation == null)) {
+            loadError?.let { error ->
+                item(key = "error") {
+                    LoadError(error) { loadError = null }
+                }
+            }
+
+            if (loadError == null && !(itemsPage != null && itemsPage?.continuation == null)) {
                 item(key = "loading") {
                     val isFirstLoad = itemsPage?.items.isNullOrEmpty()
 

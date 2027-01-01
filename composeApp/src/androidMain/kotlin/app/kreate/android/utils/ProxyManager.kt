@@ -112,9 +112,10 @@ object ProxyManager {
      * Routing is **prefs-driven and fail-closed**: when the proxy is enabled, every
      * connection uses the active configured proxy — never direct. A failed connection does NOT
      * downgrade to [Proxy.NO_PROXY] so that a transient failure cannot leak a
-     * direct-egress request while the proxy is enabled.
+     * direct-egress request while the proxy is enabled. An API call which is blocked on the
+     * active proxy's exit is answered by another proxy, see [ProxyRouting].
      */
-    val routing: Interceptor = ProxyRouting({ entryAt(activeIndex()) }, ::onConnectFailed)
+    val routing: Interceptor = ProxyRouting({ entryAt(activeIndex()) }, ::onConnectFailed, ::list)
 
     /**
      * OkHttp reports every failed connect here, cancelled calls included, so this alone never
