@@ -167,6 +167,7 @@ class StatefulPlayerImpl(
     init {
         this.addListener( this )
         this.addListener( PlayerEventUpdateDiscord() )
+        this.addListener( PlayerStateLogger( player ) )
         this.addAnalyticsListener(
             PlaybackStatsListener(false, PlaybackListener(coroutineScope))
         )
@@ -849,6 +850,8 @@ class StatefulPlayerImpl(
      */
     private fun launchRematch( deadMediaItem: MediaItem ) {
         val deadId = deadMediaItem.mediaId
+        var found = false
+        PendingRematches.start( deadId )
         coroutineScope.launch {
             // Prefer the stored Song (has accurate durationText for confidence scoring).
             // Fall back to constructing from MediaItem metadata if the song isn't in the DB yet.
@@ -880,20 +883,15 @@ class StatefulPlayerImpl(
                     val newId = match.item.key
                     logger.i { "Rematch STRONG: swapping $deadId → $newId" }
                     Database.reIdSong( deadId, newId, match.item )
-                    withContext( Dispatchers.Main ) {
-                        val idx = currentMediaItemIndex
-                        replaceMediaItem( idx, match.item.asMediaItem )
-                        clearCachedStreamUrlOf( deadId )
-                        seekToDefaultPosition()
-                        prepare()
-                        play()
-                    }
+                    withContext( Dispatchers.Main ) { swapInRematch( deadId, match.item.asMediaItem ) }
+                    found = true
                     Toaster.i( context.getString( R.string.rematch_replaced_unavailable_track ) )
                 }
 
                 else -> {
                     // WEAK confidence — ask the user to confirm
                     logger.i { "Rematch WEAK: asking user to confirm replacement for $deadId" }
+                    found = true
                     RematchRequests.emit(
                         RematchRequests.Request(
                             deadSong   = deadSong,
@@ -902,22 +900,24 @@ class StatefulPlayerImpl(
                                 val newId = chosen.key
                                 coroutineScope.launch {
                                     Database.reIdSong( deadId, newId, chosen )
-                                    withContext( Dispatchers.Main ) {
-                                        val idx = currentMediaItemIndex
-                                        if( getMediaItemAt( idx ).mediaId == deadId ) {
-                                            replaceMediaItem( idx, chosen.asMediaItem )
-                                            clearCachedStreamUrlOf( deadId )
-                                            seekToDefaultPosition()
-                                            prepare()
-                                            play()
-                                        }
-                                    }
+                                    withContext( Dispatchers.Main ) { swapInRematch( deadId, chosen.asMediaItem ) }
                                 }
                             }
                         )
                     )
                 }
             }
+        }.invokeOnCompletion { PendingRematches.finish( deadId, found ) }
+    }
+
+    @MainThread
+    private fun swapInRematch( deadId: String, replacement: MediaItem ) {
+        clearCachedStreamUrlOf( deadId )
+        // The rematch can be late: leave alone whatever else is playing by now
+        if( replaceDeadSong( deadId, replacement ) ) {
+            seekToDefaultPosition()
+            prepare()
+            play()
         }
     }
 

@@ -52,6 +52,7 @@ import it.fast4x.rimusic.colorPalette
 import it.fast4x.rimusic.enums.ThumbnailType
 import it.fast4x.rimusic.service.LoginRequiredException
 import it.fast4x.rimusic.service.NoInternetException
+import app.kreate.android.service.player.PendingRematches
 import it.fast4x.rimusic.service.PlayableFormatNonSupported
 import it.fast4x.rimusic.service.PlayableFormatNotFoundException
 import it.fast4x.rimusic.service.TimeoutException
@@ -361,6 +362,8 @@ fun Thumbnail(
                 LaunchedEffect(error) {
                     val err = error ?: return@LaunchedEffect
                     Logger.e( err.cause?.cause ) { "Playback error" }
+                    // An automatic rematch may still fix this
+                    if( !PendingRematches.gaveUp( player.currentMediaItem?.mediaId ) ) return@LaunchedEffect
                     Toaster.e(
                         if (currentWindow.mediaItem.isLocal)
                             localMusicFileNotFoundError
