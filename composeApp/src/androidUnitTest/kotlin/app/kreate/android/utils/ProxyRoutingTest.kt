@@ -33,6 +33,10 @@ class ProxyRoutingTest {
         @Volatile
         var blocked: Pair<Int, String>? = null
 
+        /** Hang up instead of answering */
+        @Volatile
+        var dropping = false
+
         @Volatile
         var lastBody = ""
 
@@ -58,6 +62,7 @@ class ProxyRoutingTest {
                 }
                 // Test bodies are ASCII, so chars are bytes
                 lastBody = String(CharArray(length) { input.read().toChar() })
+                if (dropping) break
                 requests.incrementAndGet()
 
                 val (code, type) = blocked ?: (200 to "text/plain")
@@ -161,11 +166,49 @@ class ProxyRoutingTest {
         assertEquals(429 to "second", post(searchUrl))
         assertEquals(1, first.requests.get())
         assertEquals(1, second.requests.get())
+    }
 
-        // Trying again asks both again
+    @Test
+    fun `with every proxy blocked only the one blocked longest ago is asked`() {
+        current = first.entry
+        first.blocked = sorry
+        second.blocked = sorry
         post(searchUrl)
+
+        now += 1000
+        assertEquals(403 to "first", post(searchUrl))
+        assertEquals(2, first.requests.get())
+        assertEquals(1, second.requests.get())
+
+        now += 1000
+        assertEquals(403 to "second", post(searchUrl))
         assertEquals(2, first.requests.get())
         assertEquals(2, second.requests.get())
+
+        // A block which has passed is noticed when that proxy has its turn
+        second.blocked = null
+        now += 1000
+        assertEquals(403 to "first", post(searchUrl))
+        now += 1000
+        assertEquals(200 to "second", post(searchUrl))
+        assertEquals(200 to "second", post(searchUrl))
+        assertEquals(3, first.requests.get())
+    }
+
+    @Test
+    fun `an unreachable proxy does not keep the others from being asked`() {
+        current = first.entry
+        configured = listOf(first.entry, second.entry)
+        first.blocked = sorry
+        second.blocked = sorry
+        post(searchUrl)
+        now += 1000
+        post(searchUrl)
+
+        // It is the second one's turn, but it is gone
+        now += 1000
+        second.dropping = true
+        assertEquals(403 to "first", post(searchUrl))
     }
 
     @Test

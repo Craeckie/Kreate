@@ -58,6 +58,8 @@ object SpotifyRecommendations {
     private const val SESSION_TTL_MS = 40 * 60 * 1000L
     private const val NUM_RESULTS = 20
     private const val MATCH_PARALLELISM = 4
+    /** Matching gives up after this and goes on with what it has. */
+    private const val MATCH_TIMEOUT_MS = 30_000L
     private val JSON = "application/json".toMediaType()
 
     class SpotifyException( message: String ) : IOException( message )
@@ -100,10 +102,11 @@ object SpotifyRecommendations {
     data class Seed( val mediaId: String, val title: String, val artist: String? )
 
     /**
-     * One round of recommendations: the YouTube Music songs that matched, the Spotify IDs
-     * Spotify returned (matched or not, for a later `trackSkipIDs`), and how many found no match.
+     * One round of recommendations: the YouTube Music songs that matched, the Spotify IDs of
+     * the suggestions searched for (matched or not, for a later `trackSkipIDs`), and how many
+     * found no match. Not [complete] if matching was cut short, see [matchInOrder].
      */
-    class Batch( val songs: List<Innertube.SongItem>, val spotifyIds: List<String>, val missed: Int )
+    class Batch( val songs: List<Innertube.SongItem>, val spotifyIds: List<String>, val missed: Int, val complete: Boolean )
 
     /** mediaId → Spotify track ID of songs already looked up as seeds. */
     private val seedIds = object : LinkedHashMap<String, String>( 16, 0.75f, true ) {
@@ -116,7 +119,7 @@ object SpotifyRecommendations {
 
         val batch = recommend( context, listOf( Seed( seedMediaId, title, artist ) ), emptyList(), NUM_RESULTS )
         val items = batch.songs.map { it.asMediaItem }
-        if( items.isNotEmpty() ) synchronized( cache ) { cache[seedMediaId] = items }
+        if( items.isNotEmpty() && batch.complete ) synchronized( cache ) { cache[seedMediaId] = items }
         return items to batch.missed
     }
 
@@ -151,14 +154,15 @@ object SpotifyRecommendations {
         }
         logger.i { "Spotify suggested ${suggestions.size} tracks for ${ids.size} seed(s), ${skipSpotifyIds.size} skipped" }
 
-        val matched = suggestions.chunked( MATCH_PARALLELISM ).flatMap { batch ->
-            coroutineScope { batch.map { async { matchOnYouTube( it ) } }.awaitAll() }
-        }
+        val matches = matchInOrder( suggestions, MATCH_PARALLELISM, MATCH_TIMEOUT_MS, ::matchOnYouTube )
+        val complete = matches.tried.size == suggestions.size
+        if( !complete ) logger.i { "Matching cut short after ${matches.tried.size} of ${suggestions.size} tracks" }
+
         val seedMediaIds = seeds.map { it.mediaId }.toSet()
-        val songs = matched.filterNotNull()
+        val songs = matches.found
             .filter { it.key !in seedMediaIds }
             .distinctBy { it.key }
-        return Batch( songs, suggestions.map { it.id }, suggestions.size - matched.count { it != null } )
+        return Batch( songs, matches.tried.map { it.id }, matches.tried.size - matches.found.size, complete )
     }
 
     private fun searchTerm( seed: Seed ): String =
@@ -234,14 +238,18 @@ object SpotifyRecommendations {
         return d.inWholeSeconds.takeIf { it > 0 }
     }
 
+    /** `null` if there is no such song. Throws [SearchBlockedException] if it can't be searched for. */
     internal suspend fun matchOnYouTube( track: SpotifyTrack ): Innertube.SongItem? {
         val query = SongRematcher.filteredText( "${SpotifyApi.cleanTitle( track.name )} ${track.artists.firstOrNull().orEmpty()}" )
         val results = runCatching {
             Innertube.searchPage(
                 body = SearchBody( query = query, params = Innertube.SearchFilter.Song.value ),
                 fromMusicShelfRendererContent = Innertube.SongItem.Companion::from
-            )?.getOrNull()?.items.orEmpty()
-        }.getOrDefault( emptyList() )
+            )?.getOrThrow()?.items.orEmpty()
+        }.getOrElse { err ->
+            if( err.isSearchBlock() ) throw SearchBlockedException( err )
+            emptyList()
+        }
 
         val candidates = results.map { item ->
             SpotifyApi.Candidate(

@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * YouTube can block single API endpoints (search) for an exit IP which otherwise works fine. Such a
  * call is sent again through the next of the [configured] proxies, while [current] stays as it is.
+ * With all of them known to be blocked, a call only asks the one whose block is the oldest.
  *
  * That takes a new call: OkHttp keeps a call on its first connection as long as host and port match,
  * so a second `proceed` would go out through the same proxy again, whatever its selector says.
@@ -91,21 +92,30 @@ internal class ProxyRouting(
             && !path.startsWith("/youtubei/v1/player")
             && !path.startsWith("/youtubei/v1/reel/")
 
-    /** Try [active] and the proxies after it, the ones known to be blocked last. */
+    /**
+     * Try [active] and the proxies after it, the ones known to be blocked last. If all of them
+     * are, trying each would only take time: ask one, the one blocked longest ago.
+     */
     private fun sendPastBlocks(chain: Interceptor.Chain, path: String, active: ProxyEntry): Response {
         val all = configured()
         val start = all.indexOf(active).coerceAtLeast(0)
-        val candidates = (listOf(active) + all.drop(start) + all.take(start))
-            .distinct()
-            .sortedBy { isBlocked(path, it) }
+        val rotation = (listOf(active) + all.drop(start) + all.take(start)).distinct()
+        val allBlocked = rotation.all { isBlocked(path, it) }
+        val candidates =
+            if (allBlocked) rotation.sortedBy { blockedUntil[path to it] }
+            else rotation.sortedBy { isBlocked(path, it) }
 
         var blocked: Response? = null
+        var failure: IOException? = null
         for ((attempt, entry) in candidates.withIndex()) {
             val response = try {
                 if (attempt == 0) send(chain, entry) else sendCopy(chain, entry)
             } catch (e: IOException) {
                 // An unreachable active proxy is the health check's business
-                if (chain.call().isCanceled() || (entry == active && blocked == null)) throw e
+                if (chain.call().isCanceled() || (!allBlocked && entry == active && blocked == null)) throw e
+                // It had its turn, the next call starts with another one
+                if (allBlocked) blockedUntil[path to entry] = now() + BLOCK_MEMORY_MS
+                failure = e
                 continue
             }
 
@@ -118,9 +128,10 @@ internal class ProxyRouting(
             blockedUntil[path to entry] = now() + BLOCK_MEMORY_MS
             // The next attempt requires this response to be closed, so keep a copy
             blocked = response.use { it.newBuilder().body(it.peekBody(MAX_BLOCK_PAGE_BYTES)).build() }
+            if (allBlocked) break
         }
 
-        return checkNotNull(blocked)
+        return blocked ?: throw checkNotNull(failure)
     }
 
     /** Google's "automated queries" page. API errors are JSON. */
