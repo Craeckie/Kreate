@@ -1,0 +1,9 @@
+## 🐛 Fixes
+- ⏱️ **Spotify radio** — when YouTube blocks search on your connection, the queue now fills from YouTube Music after a few seconds instead of minutes
+- ⏭️ **Auto-rematch** — a replacement found late no longer interrupts the song you picked in the meantime
+- 💬 **Unavailable songs** — no more "deleted" message while a replacement is still being searched for
+
+## 🔧 Changes
+- 🩺 **Logs** — record what the player is doing, to help explain playback that stops without an error
+
+**Full Changelog**: https://github.com/Craeckie/Kreate/compare/v2.2.5-2...v2.2.5-3
